@@ -42,6 +42,15 @@ rule "Command - complete a task"
     $outcome.setSuccess(true);
 end
 
+rule "Command - Delete remand ancillary documents tasks"
+  when
+    $outcome: Outcome();
+    $action: Action(name == "delete-remand-ancillary-documents-tasks");
+    eval(userAndGroupProvider.hasPermission($action, PermissionProvider.getUpdatePermission()));
+  then
+    $outcome.setSuccess(true);
+end
+
 rule "Command - Update task variable"
   when
     $outcome: Outcome();

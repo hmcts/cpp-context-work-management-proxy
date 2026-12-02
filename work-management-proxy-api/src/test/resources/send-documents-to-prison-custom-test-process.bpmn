@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Simplified copy of businessprocesses case_results_custom_process.bpmn (manually created custom task).
+     Its Send_documents_to_prison task must NOT be deleted by the remand ancillary documents clean-up. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="Definitions_send_docs_custom_test" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="Send_documents_to_prison_custom_task_process" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="Send_documents_to_prison" />
+    <bpmn:userTask id="Send_documents_to_prison" name="Send_documents_to_prison" />
+    <bpmn:sequenceFlow id="f2" sourceRef="Send_documents_to_prison" targetRef="end" />
+    <bpmn:endEvent id="end" />
+  </bpmn:process>
+</bpmn:definitions>

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Simplified copy of businessprocesses case-results-v2.bpmn: the Send_documents_to_prison user task runs in
+     parallel with the DDJ removal branch (28 day timer for MAGISTRATES, immediate otherwise) and both join at the end. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_case_results_test" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="case-results" name="case-results" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="f_start_split" sourceRef="start" targetRef="split" />
+    <bpmn:parallelGateway id="split" />
+
+    <!-- remand ancillary documents branch -->
+    <bpmn:sequenceFlow id="f_split_custodial" sourceRef="split" targetRef="custodialGateway" />
+    <bpmn:exclusiveGateway id="custodialGateway" />
+    <bpmn:sequenceFlow id="f_custodial_yes" sourceRef="custodialGateway" targetRef="Send_documents_to_prison">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">#{hasCustodialResults}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_custodial_no" sourceRef="custodialGateway" targetRef="custodialMerge">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">#{not hasCustodialResults}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:userTask id="Send_documents_to_prison" name="Send_documents_to_prison">
+      <bpmn:extensionElements>
+        <camunda:taskListener class="uk.gov.moj.cpp.workmanagement.proxy.api.RecordingTaskEndListener" event="complete" />
+        <camunda:taskListener class="uk.gov.moj.cpp.workmanagement.proxy.api.RecordingTaskEndListener" event="delete" />
+      </bpmn:extensionElements>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="f_task_merge" sourceRef="Send_documents_to_prison" targetRef="custodialMerge" />
+    <bpmn:exclusiveGateway id="custodialMerge" />
+    <bpmn:sequenceFlow id="f_merge_join" sourceRef="custodialMerge" targetRef="join" />
+
+    <!-- DDJ removal branch -->
+    <bpmn:sequenceFlow id="f_split_jurisdiction" sourceRef="split" targetRef="jurisdictionGateway" />
+    <bpmn:exclusiveGateway id="jurisdictionGateway" />
+    <bpmn:sequenceFlow id="f_magistrates" sourceRef="jurisdictionGateway" targetRef="ddjTimer">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">#{jurisdiction == "MAGISTRATES"}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_not_magistrates" sourceRef="jurisdictionGateway" targetRef="jurisdictionMerge">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">#{jurisdiction != "MAGISTRATES"}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:intermediateCatchEvent id="ddjTimer" name="28 days">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">P28D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_timer_merge" sourceRef="ddjTimer" targetRef="jurisdictionMerge" />
+    <bpmn:exclusiveGateway id="jurisdictionMerge" />
+    <bpmn:sequenceFlow id="f_jmerge_join" sourceRef="jurisdictionMerge" targetRef="join" />
+
+    <bpmn:parallelGateway id="join" />
+    <bpmn:sequenceFlow id="f_join_end" sourceRef="join" targetRef="end" />
+    <bpmn:endEvent id="end" />
+  </bpmn:process>
+</bpmn:definitions>

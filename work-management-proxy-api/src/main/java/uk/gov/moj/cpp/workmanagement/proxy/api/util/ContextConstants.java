@@ -78,6 +78,9 @@ public class ContextConstants {
     public static final String DELETED = "deleted";
     public static final String STATUS = "status";
     public static final String WORK_FLOW_TASK_TYPES = "workflowWorkQueueMappings";
+    public static final String CASE_RESULTS_PROCESS_KEY = "case-results";
+    public static final String SEND_DOCUMENTS_TO_PRISON_TASK_KEY = "Send_documents_to_prison";
+    public static final String REMAND_ANCILLARY_DOCUMENTS_DELETION_REASON = "Remand ancillary documents task removed (CAD-1477)";
 
     private ContextConstants() {
     }

@@ -31,6 +31,7 @@ public class WorkflowRequestPermissionTest extends BaseDroolsAccessControlTest {
             requestPermissionMap.put("get-task-list", getViewPermission());
             requestPermissionMap.put("get-task", getViewPermission());
             requestPermissionMap.put("reopen-task",  getUpdatePermission());
+            requestPermissionMap.put("delete-remand-ancillary-documents-tasks", getUpdatePermission());
         } catch (JsonProcessingException e) {
             e.printStackTrace();
         }

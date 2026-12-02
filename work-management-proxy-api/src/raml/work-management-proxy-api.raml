@@ -427,3 +427,23 @@ protocols: [ HTTP, HTTPS ]
     responses:
           200:
             description: OK
+
+/tasks/remand-ancillary-documents/delete:
+  description: |
+      Delete existing automated "Remand ancillary documents - Send" (Send_documents_to_prison) tasks of the
+      case-results process, in batches. Called repeatedly by a Business Data Fix until "remaining" is 0.
+      Returns { dryRun, processed, taskIds, remaining }.
+  post:
+    description: |
+          ...
+          (mapping):
+              requestType: application/vnd.workmanagementproxy.delete-remand-ancillary-documents-tasks+json
+              name: delete-remand-ancillary-documents-tasks
+          ...
+    body:
+        application/vnd.workmanagementproxy.delete-remand-ancillary-documents-tasks+json:
+            schema: !include json/schema/workmanagementproxy.delete-remand-ancillary-documents-tasks.json
+            example: !include json/workmanagementproxy.delete-remand-ancillary-documents-tasks.json
+    responses:
+          200:
+            description: OK
