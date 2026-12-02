@@ -37,7 +37,8 @@ public class ProxyRestApiInterceptor implements Interceptor {
     private static final List<String> whitelistedActionNames =
             newArrayList("complete-task", "custom-query-assignee-tasks-with-variables",
             "custom-query-available-tasks-with-variables", "update-task", "assign-task", "task-history", "create-custom-task",
-            "create-generic-task", "activity-summary", "get-task-details", "reopen-task", "update-task-variable");
+            "create-generic-task", "activity-summary", "get-task-details", "reopen-task", "update-task-variable",
+            "delete-remand-ancillary-documents-tasks");
 
     @Inject
     HttpServletRequest request;
