@@ -430,8 +430,9 @@ protocols: [ HTTP, HTTPS ]
 
 /tasks/remand-ancillary-documents/delete:
   description: |
-      Delete existing automated "Remand ancillary documents - Send" (Send_documents_to_prison) tasks of the
-      case-results process, in batches. Called repeatedly by a Business Data Fix until "remaining" is 0.
+      Delete the case-results process instances that have an active automated "Remand ancillary documents - Send"
+      (Send_documents_to_prison) task, including their pending DDJ removal and all their Camunda history, in
+      batches. Called repeatedly by a Business Data Fix until "remaining" is 0.
       Returns { dryRun, processed, taskIds, remaining }.
   post:
     description: |

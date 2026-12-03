@@ -20,6 +20,7 @@ public class RecordingTaskEndListener implements TaskListener {
     public void notify(final DelegateTask delegateTask) {
         final Map<String, Object> variables = new HashMap<>(delegateTask.getVariablesLocal());
         variables.put("taskId", delegateTask.getId());
+        variables.put("eventName", delegateTask.getEventName());
         ENDED_TASK_VARIABLES.add(variables);
     }
 

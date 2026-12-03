@@ -23,6 +23,8 @@ import javax.inject.Inject;
 import javax.json.JsonArrayBuilder;
 import javax.json.JsonObject;
 
+import org.camunda.bpm.engine.HistoryService;
+import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.TaskService;
 import org.camunda.bpm.engine.task.Task;
 import org.camunda.bpm.engine.task.TaskQuery;
@@ -30,19 +32,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Removes existing automated "Remand ancillary documents - Send" tasks (task definition key
- * {@code Send_documents_to_prison} in the {@code case-results} process) in batches. Intended to be called
- * repeatedly by a Business Data Fix until {@code remaining} is 0.
+ * Deletes the {@code case-results} process instances that have an active automated "Remand ancillary documents -
+ * Send" task (task definition key {@code Send_documents_to_prison}), together with all their Camunda history, in
+ * batches. Intended to be called repeatedly by a Business Data Fix until {@code remaining} is 0.
  * <p>
- * The task runs in parallel with the DDJ removal branch of the case-results process, so the process instance is
- * NOT deleted. Instead the task is completed with a deletion reason, so the token flows on to the parallel join and
- * every other activity is untouched. businessprocesses' TasksCompletedListener records a task carrying a deletion
- * reason as deleted, so its viewstore and the work queues drop it.
+ * Neither branch of such a process is kept: the remand task is removed and the pending "Remove DDJ from hearing"
+ * step (usually waiting on its 28 day timer) never runs. Camunda refuses to delete a task that belongs to a running
+ * process, so the whole process instance is deleted instead. Deleting it fires the task's "delete" listeners;
+ * businessprocesses' TasksCompletedListener records a task carrying a deletion reason as deleted, so its viewstore and
+ * the work queues drop it. The process instance's history (activities, tasks, variables, details, comments, jobs and
+ * incidents) is then deleted.
  * <p>
- * Only the active (runtime) records are removed. Camunda history is kept: the historic task is ended and carries
- * the deletion reason and author, preserving the audit trail.
- * <p>
- * Manually created custom tasks (Send_documents_to_prison_custom_task_process) are not affected.
+ * case-results instances without a remand task (no custodial result) and manually created custom tasks
+ * (Send_documents_to_prison_custom_task_process) are not affected.
  */
 @CustomServiceComponent("WorkManagement.Proxy.API")
 public class DeleteRemandAncillaryDocumentsTasksApi {
@@ -57,6 +59,12 @@ public class DeleteRemandAncillaryDocumentsTasksApi {
 
     @Inject
     private TaskService taskService;
+
+    @Inject
+    private RuntimeService runtimeService;
+
+    @Inject
+    private HistoryService historyService;
 
     @Inject
     private UserService userService;
@@ -92,18 +100,19 @@ public class DeleteRemandAncillaryDocumentsTasksApi {
 
     private void delete(final Task task, final String userId, final String userName) {
         final String taskId = task.getId();
+        final String processInstanceId = task.getProcessInstanceId();
 
-        // businessprocesses TasksCompletedListener requires the author, and records the task as DELETED (not completed)
-        // whenever a deletionReason is present
+        // businessprocesses TasksCompletedListener (also bound to the task's "delete" event) requires the author, and
+        // records the task as DELETED (not completed) whenever a deletionReason is present
         taskService.setVariableLocal(taskId, LAST_UPDATED_BY_ID, userId);
         taskService.setVariableLocal(taskId, LAST_UPDATED_BY_NAME, userName);
         taskService.setVariableLocal(taskId, DELETION_REASON, REMAND_ANCILLARY_DOCUMENTS_DELETION_REASON);
 
-        // completing (rather than deleting the process instance) lets the token flow on to the parallel join, so other
-        // activities of the case-results process (e.g. DDJ removal) carry on and the process ends normally
-        taskService.complete(taskId);
+        // custom listeners are NOT skipped so the task's delete listener updates the businessprocesses viewstore
+        runtimeService.deleteProcessInstance(processInstanceId, REMAND_ANCILLARY_DOCUMENTS_DELETION_REASON, false, true, false);
+        historyService.deleteHistoricProcessInstance(processInstanceId);
 
-        LOGGER.info("Deleted remand ancillary documents task '{}' of process instance '{}'", taskId, task.getProcessInstanceId());
+        LOGGER.info("Deleted case-results process instance '{}' with its remand ancillary documents task '{}' and history", processInstanceId, taskId);
     }
 
     private TaskQuery remandAncillaryDocumentsTasks() {

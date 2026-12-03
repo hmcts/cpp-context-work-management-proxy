@@ -32,8 +32,6 @@ import org.camunda.bpm.engine.HistoryService;
 import org.camunda.bpm.engine.ManagementService;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.TaskService;
-import org.camunda.bpm.engine.history.HistoricProcessInstance;
-import org.camunda.bpm.engine.history.HistoricTaskInstance;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
 import org.camunda.bpm.engine.task.Task;
 import org.camunda.bpm.engine.test.Deployment;
@@ -81,14 +79,17 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
         historyService = extension.getProcessEngine().getHistoryService();
         managementService = extension.getProcessEngine().getManagementService();
         setField(api, "taskService", taskService);
+        setField(api, "runtimeService", runtimeService);
+        setField(api, "historyService", historyService);
         setField(api, "userService", userService);
         when(userService.getUserDetails(USER_ID.toString())).thenReturn(USER_NAME);
         RecordingTaskEndListener.reset();
     }
 
     @Test
-    public void shouldDeleteRemandTaskAndKeepMagistratesDdjBranchRunning() {
+    public void shouldDeleteMagistratesProcessIncludingPendingDdjRemovalAndHistory() {
         final ProcessInstance processInstance = startCaseResults("MAGISTRATES", true);
+        final String processInstanceId = processInstance.getId();
         final String taskId = remandTaskIdFor(processInstance);
 
         final JsonObject response = api.deleteRemandAncillaryDocumentsTasks(envelope(10, false)).payloadAsJsonObject();
@@ -98,28 +99,22 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
         assertThat(response.getInt("remaining"), is(0));
         assertThat(taskIds(response), containsInAnyOrder(taskId));
 
-        // active (runtime) task records removed, but the process (and its 28 day DDJ timer) is still running
+        // runtime: task, process instance and its 28 day DDJ removal timer are gone
         assertThat(taskService.createTaskQuery().taskId(taskId).count(), is(0L));
-        assertThat(runtimeService.createVariableInstanceQuery().taskIdIn(taskId).count(), is(0L));
-        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(processInstance.getId()).count(), is(1L));
-        assertThat(managementService.createJobQuery().processInstanceId(processInstance.getId()).timers().count(), is(1L));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(processInstanceId).count(), is(0L));
+        assertThat(managementService.createJobQuery().processInstanceId(processInstanceId).count(), is(0L));
+        assertNoHistoryLeftFor(processInstanceId, taskId);
     }
 
     @Test
-    public void shouldKeepHistoryOfRemovedTaskWithDeletionReason() {
-        final ProcessInstance processInstance = startCaseResults("MAGISTRATES", true);
+    public void shouldDeleteCrownProcessAndHistory() {
+        final ProcessInstance processInstance = startCaseResults("CROWN", true);
         final String taskId = remandTaskIdFor(processInstance);
 
         api.deleteRemandAncillaryDocumentsTasks(envelope(10, false));
 
-        final HistoricTaskInstance historicTask = historyService.createHistoricTaskInstanceQuery().taskId(taskId).singleResult();
-        assertThat(historicTask, is(notNullValue()));
-        assertThat(historicTask.getEndTime(), is(notNullValue()));
-        assertThat(historyService.createHistoricActivityInstanceQuery().processInstanceId(processInstance.getId())
-                .activityId(SEND_DOCUMENTS_TO_PRISON).finished().count(), is(1L));
-        assertThat(historyService.createHistoricVariableInstanceQuery().taskIdIn(taskId).variableName("deletionReason").count(), is(1L));
-        assertThat(historyService.createHistoricVariableInstanceQuery().taskIdIn(taskId).variableName("lastUpdatedByID").singleResult().getValue(),
-                is(USER_ID.toString()));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(processInstance.getId()).count(), is(0L));
+        assertNoHistoryLeftFor(processInstance.getId(), taskId);
     }
 
     @Test
@@ -132,21 +127,10 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
         final List<Map<String, Object>> deleted = RecordingTaskEndListener.endedTaskVariables();
         assertThat(deleted, hasSize(1));
         assertThat(deleted.get(0).get("taskId"), is(taskId));
+        assertThat(deleted.get(0).get("eventName"), is("delete"));
         assertThat(deleted.get(0).get("lastUpdatedByID"), is(USER_ID.toString()));
         assertThat(deleted.get(0).get("lastUpdatedByName"), is(USER_NAME));
         assertThat(deleted.get(0).get("deletionReason"), is(notNullValue()));
-    }
-
-    @Test
-    public void shouldCompleteCrownProcessOnceRemandTaskIsRemoved() {
-        final ProcessInstance processInstance = startCaseResults("CROWN", true);
-
-        api.deleteRemandAncillaryDocumentsTasks(envelope(10, false));
-
-        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(processInstance.getId()).count(), is(0L));
-        final HistoricProcessInstance historicProcessInstance = historyService.createHistoricProcessInstanceQuery()
-                .processInstanceId(processInstance.getId()).singleResult();
-        assertThat(historicProcessInstance.getState() + "@" + historicProcessInstance.getEndActivityId(), is("COMPLETED@end"));
     }
 
     @Test
@@ -196,6 +180,7 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
         assertThat(taskService.createTaskQuery().taskId(customTaskId).count(), is(1L));
         assertThat(taskService.createTaskQuery().processInstanceId(otherProcess.getId()).count(), is(otherTasksBefore));
         assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(noCustodialResults.getId()).count(), is(1L));
+        assertThat(managementService.createJobQuery().processInstanceId(noCustodialResults.getId()).timers().count(), is(1L));
     }
 
     @Test
@@ -220,6 +205,14 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
                 createObjectBuilder().add("batchSize", 10).build());
 
         assertThrows(IllegalArgumentException.class, () -> api.deleteRemandAncillaryDocumentsTasks(noUser));
+    }
+
+    private void assertNoHistoryLeftFor(final String processInstanceId, final String taskId) {
+        assertThat(historyService.createHistoricProcessInstanceQuery().processInstanceId(processInstanceId).count(), is(0L));
+        assertThat(historyService.createHistoricActivityInstanceQuery().processInstanceId(processInstanceId).count(), is(0L));
+        assertThat(historyService.createHistoricTaskInstanceQuery().taskId(taskId).count(), is(0L));
+        assertThat(historyService.createHistoricVariableInstanceQuery().processInstanceId(processInstanceId).count(), is(0L));
+        assertThat(historyService.createHistoricDetailQuery().processInstanceId(processInstanceId).count(), is(0L));
     }
 
     private ProcessInstance startCaseResults(final String jurisdiction, final boolean hasCustodialResults) {
