@@ -18,6 +18,8 @@ import uk.gov.justice.services.adapter.rest.exception.BadRequestException;
 import uk.gov.justice.services.messaging.JsonEnvelope;
 import uk.gov.moj.cpp.workmanagement.proxy.api.service.UserService;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -194,6 +196,60 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
     }
 
     @Test
+    public void shouldOnlyProcessTasksWhoseBusinessKeyStartsWithPrefix() {
+        final ProcessInstance a1 = startCaseResults("a1" + randomUUID().toString().substring(2), "MAGISTRATES");
+        final ProcessInstance a2 = startCaseResults("a2" + randomUUID().toString().substring(2), "CROWN");
+        final ProcessInstance b1 = startCaseResults("b1" + randomUUID().toString().substring(2), "MAGISTRATES");
+        final String a1TaskId = remandTaskIdFor(a1);
+        final String a2TaskId = remandTaskIdFor(a2);
+
+        final JsonObject response = api.deleteRemandAncillaryDocumentsTasks(envelope(prefixed(10, false, "a"))).payloadAsJsonObject();
+
+        assertThat(response.getString("businessKeyPrefix"), is("a"));
+        assertThat(response.getInt("processed"), is(2));
+        assertThat(response.getInt("remaining"), is(0));
+        assertThat(taskIds(response), containsInAnyOrder(a1TaskId, a2TaskId));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(a1.getId()).count(), is(0L));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(a2.getId()).count(), is(0L));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(b1.getId()).count(), is(1L));
+        assertThat(remandTaskCount(), is(1L));
+    }
+
+    @Test
+    public void shouldSplitTasksBetweenPrefixesWithoutOverlap() {
+        for (int i = 0; i < 40; i++) {
+            startCaseResults("MAGISTRATES", true);
+        }
+
+        final List<String> seen = new ArrayList<>();
+        long remainingSum = 0;
+        for (final char prefix : "0123456789abcdef".toCharArray()) {
+            final JsonObject response = api.deleteRemandAncillaryDocumentsTasks(envelope(prefixed(500, true, String.valueOf(prefix)))).payloadAsJsonObject();
+            seen.addAll(taskIds(response));
+            remainingSum += response.getInt("remaining");
+        }
+
+        assertThat(seen, hasSize(40));
+        assertThat(new HashSet<>(seen), hasSize(40));
+        assertThat(remainingSum, is(40L));
+    }
+
+    @Test
+    public void shouldRejectInvalidBusinessKeyPrefix() {
+        assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(prefixed(10, false, ""))));
+        assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(prefixed(10, false, "%"))));
+        assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(prefixed(10, false, "A"))));
+        assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(prefixed(10, false, "g"))));
+    }
+
+    @Test
+    public void shouldNotReportPrefixWhenNotGiven() {
+        final JsonObject response = api.deleteRemandAncillaryDocumentsTasks(envelope(10, true)).payloadAsJsonObject();
+
+        assertThat(response.containsKey("businessKeyPrefix"), is(false));
+    }
+
+    @Test
     public void shouldRejectInvalidBatchSize() {
         assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(0, false)));
         assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(501, false)));
@@ -213,6 +269,15 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
         assertThat(historyService.createHistoricTaskInstanceQuery().taskId(taskId).count(), is(0L));
         assertThat(historyService.createHistoricVariableInstanceQuery().processInstanceId(processInstanceId).count(), is(0L));
         assertThat(historyService.createHistoricDetailQuery().processInstanceId(processInstanceId).count(), is(0L));
+    }
+
+    private ProcessInstance startCaseResults(final String businessKey, final String jurisdiction) {
+        return runtimeService.startProcessInstanceByKey(CASE_RESULTS, businessKey,
+                ImmutableMap.of("jurisdiction", jurisdiction, "hasCustodialResults", true));
+    }
+
+    private static JsonObjectBuilder prefixed(final int batchSize, final boolean dryRun, final String businessKeyPrefix) {
+        return createObjectBuilder().add("batchSize", batchSize).add("dryRun", dryRun).add("businessKeyPrefix", businessKeyPrefix);
     }
 
     private ProcessInstance startCaseResults(final String jurisdiction, final boolean hasCustodialResults) {

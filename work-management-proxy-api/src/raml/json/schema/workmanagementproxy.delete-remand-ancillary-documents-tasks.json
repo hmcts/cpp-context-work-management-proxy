@@ -13,6 +13,11 @@
     "dryRun": {
       "description": "When true, only report the tasks that would be deleted",
       "type": "boolean"
+    },
+    "businessKeyPrefix": {
+      "description": "Only process case-results instances whose business key starts with this lowercase hex prefix. Give parallel runs different prefixes (e.g. 0 to f) so they never work on the same task",
+      "type": "string",
+      "pattern": "^[0-9a-f]{1,8}$"
     }
   }
 }
