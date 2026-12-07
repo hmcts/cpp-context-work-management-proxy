@@ -19,6 +19,7 @@ import uk.gov.justice.services.messaging.JsonEnvelope;
 import uk.gov.moj.cpp.workmanagement.proxy.api.service.UserService;
 
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,9 +36,11 @@ import org.camunda.bpm.engine.ManagementService;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.TaskService;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
+import org.camunda.bpm.engine.impl.util.ClockUtil;
 import org.camunda.bpm.engine.task.Task;
 import org.camunda.bpm.engine.test.Deployment;
 import org.camunda.bpm.extension.junit5.test.ProcessEngineExtension;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -80,12 +83,20 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
         runtimeService = extension.getProcessEngine().getRuntimeService();
         historyService = extension.getProcessEngine().getHistoryService();
         managementService = extension.getProcessEngine().getManagementService();
+        final RemandAncillaryDocumentsTaskDeleter taskDeleter = new RemandAncillaryDocumentsTaskDeleter();
+        setField(taskDeleter, "taskService", taskService);
+        setField(taskDeleter, "runtimeService", runtimeService);
+        setField(taskDeleter, "historyService", historyService);
         setField(api, "taskService", taskService);
-        setField(api, "runtimeService", runtimeService);
-        setField(api, "historyService", historyService);
+        setField(api, "taskDeleter", taskDeleter);
         setField(api, "userService", userService);
         when(userService.getUserDetails(USER_ID.toString())).thenReturn(USER_NAME);
         RecordingTaskEndListener.reset();
+    }
+
+    @AfterEach
+    public void tearDown() {
+        ClockUtil.reset();
     }
 
     @Test
@@ -250,6 +261,74 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
     }
 
     @Test
+    public void shouldSkipTaskThatFailsToDeleteAndCarryOnWithTheRest() {
+        final ProcessInstance bad = startCaseResultsAt(1, true);
+        final ProcessInstance good1 = startCaseResultsAt(2, false);
+        final ProcessInstance good2 = startCaseResultsAt(3, false);
+        final String badTaskId = remandTaskIdFor(bad);
+        final String good1TaskId = remandTaskIdFor(good1);
+        final String good2TaskId = remandTaskIdFor(good2);
+
+        final JsonObject response = api.deleteRemandAncillaryDocumentsTasks(envelope(10, false)).payloadAsJsonObject();
+
+        assertThat(response.getInt("processed"), is(2));
+        assertThat(taskIds(response), containsInAnyOrder(good1TaskId, good2TaskId));
+        assertThat(response.getInt("failed"), is(1));
+        final JsonObject failedTask = response.getJsonArray("failedTasks").getJsonObject(0);
+        assertThat(failedTask.getString("taskId"), is(badTaskId));
+        assertThat(failedTask.getString("processInstanceId"), is(bad.getId()));
+        assertThat(failedTask.getString("error").contains("listener failed"), is(true));
+        assertThat(response.getInt("remaining"), is(1));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(bad.getId()).count(), is(1L));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(good1.getId()).count(), is(0L));
+        assertThat(runtimeService.createProcessInstanceQuery().processInstanceId(good2.getId()).count(), is(0L));
+    }
+
+    @Test
+    public void shouldFillBatchWithTasksBehindFailedOnes() {
+        startCaseResultsAt(1, true);
+        startCaseResultsAt(2, true);
+        startCaseResultsAt(3, false);
+        startCaseResultsAt(4, false);
+        startCaseResultsAt(5, false);
+
+        final JsonObject first = api.deleteRemandAncillaryDocumentsTasks(envelope(2, false)).payloadAsJsonObject();
+        assertThat(first.getInt("processed"), is(2));
+        assertThat(first.getInt("failed"), is(2));
+        assertThat(first.getInt("remaining"), is(3));
+
+        final JsonObject second = api.deleteRemandAncillaryDocumentsTasks(envelope(2, false)).payloadAsJsonObject();
+        assertThat(second.getInt("processed"), is(1));
+        assertThat(second.getInt("failed"), is(2));
+        assertThat(second.getInt("remaining"), is(2));
+    }
+
+    @Test
+    public void shouldStopAfterMaxFailuresInOneCall() {
+        setField(api, "maxFailuresPerCall", 2);
+        startCaseResultsAt(1, true);
+        startCaseResultsAt(2, true);
+        startCaseResultsAt(3, true);
+        startCaseResultsAt(4, false);
+
+        final JsonObject response = api.deleteRemandAncillaryDocumentsTasks(envelope(2, false)).payloadAsJsonObject();
+
+        assertThat(response.getInt("processed"), is(0));
+        assertThat(response.getInt("failed"), is(2));
+        assertThat(response.getInt("remaining"), is(4));
+    }
+
+    @Test
+    public void shouldReportNoFailuresWhenAllTasksAreDeleted() {
+        startCaseResults("MAGISTRATES", true);
+
+        final JsonObject response = api.deleteRemandAncillaryDocumentsTasks(envelope(10, false)).payloadAsJsonObject();
+
+        assertThat(response.getInt("failed"), is(0));
+        assertThat(response.getJsonArray("failedTasks").size(), is(0));
+    }
+
+    @Test
     public void shouldRejectInvalidBatchSize() {
         assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(0, false)));
         assertThrows(BadRequestException.class, () -> api.deleteRemandAncillaryDocumentsTasks(envelope(501, false)));
@@ -278,6 +357,12 @@ public class DeleteRemandAncillaryDocumentsTasksApiTest {
 
     private static JsonObjectBuilder prefixed(final int batchSize, final boolean dryRun, final String businessKeyPrefix) {
         return createObjectBuilder().add("batchSize", batchSize).add("dryRun", dryRun).add("businessKeyPrefix", businessKeyPrefix);
+    }
+
+    private ProcessInstance startCaseResultsAt(final int minute, final boolean failOnDelete) {
+        ClockUtil.setCurrentTime(new Date(1_700_000_000_000L + minute * 60_000L));
+        return runtimeService.startProcessInstanceByKey(CASE_RESULTS, randomUUID().toString(),
+                ImmutableMap.of("jurisdiction", "MAGISTRATES", "hasCustodialResults", true, "failOnDelete", failOnDelete));
     }
 
     private ProcessInstance startCaseResults(final String jurisdiction, final boolean hasCustodialResults) {
