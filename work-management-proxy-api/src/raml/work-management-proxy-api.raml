@@ -433,7 +433,8 @@ protocols: [ HTTP, HTTPS ]
       Delete the case-results process instances that have an active automated "Remand ancillary documents - Send"
       (Send_documents_to_prison) task, including their pending DDJ removal and all their Camunda history, in
       batches. Called repeatedly by a Business Data Fix until "remaining" is 0.
-      Returns { dryRun, processed, taskIds, remaining }.
+      A task that cannot be deleted is skipped and listed in failedTasks; it stays in remaining.
+      Returns { dryRun, processed, taskIds, failed, failedTasks, remaining[, businessKeyPrefix] }.
   post:
     description: |
           ...

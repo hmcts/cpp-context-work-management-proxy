@@ -4,10 +4,6 @@ import static uk.gov.justice.services.messaging.JsonEnvelope.envelopeFrom;
 import static uk.gov.justice.services.messaging.JsonObjects.createArrayBuilder;
 import static uk.gov.justice.services.messaging.JsonObjects.createObjectBuilder;
 import static uk.gov.moj.cpp.workmanagement.proxy.api.util.ContextConstants.CASE_RESULTS_PROCESS_KEY;
-import static uk.gov.moj.cpp.workmanagement.proxy.api.util.ContextConstants.DELETION_REASON;
-import static uk.gov.moj.cpp.workmanagement.proxy.api.util.ContextConstants.LAST_UPDATED_BY_ID;
-import static uk.gov.moj.cpp.workmanagement.proxy.api.util.ContextConstants.LAST_UPDATED_BY_NAME;
-import static uk.gov.moj.cpp.workmanagement.proxy.api.util.ContextConstants.REMAND_ANCILLARY_DOCUMENTS_DELETION_REASON;
 import static uk.gov.moj.cpp.workmanagement.proxy.api.util.ContextConstants.SEND_DOCUMENTS_TO_PRISON_TASK_KEY;
 import static uk.gov.moj.cpp.workmanagement.proxy.api.util.ContextConstants.USERID_CAN_NOT_BE_NULL_EXCEPTION_MESSAGE;
 
@@ -25,8 +21,6 @@ import javax.json.JsonArrayBuilder;
 import javax.json.JsonObject;
 import javax.json.JsonObjectBuilder;
 
-import org.camunda.bpm.engine.HistoryService;
-import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.TaskService;
 import org.camunda.bpm.engine.task.Task;
 import org.camunda.bpm.engine.task.TaskQuery;
@@ -45,6 +39,12 @@ import org.slf4j.LoggerFactory;
  * the work queues drop it. The process instance's history (activities, tasks, variables, details, comments, jobs and
  * incidents) is then deleted.
  * <p>
+ * Each task is deleted in a transaction of its own (see {@link RemandAncillaryDocumentsTaskDeleter}). A task that
+ * cannot be deleted, e.g. because its delete listener throws, is skipped and logged: its changes roll back, the call
+ * carries on with the tasks behind it, and the response lists it in {@code failedTasks}. It stays active, so it is
+ * still counted in {@code remaining} and is tried again by the next call. At most {@value #MAX_FAILURES_PER_CALL}
+ * failures are tried per call.
+ * <p>
  * Parallel runs: give each run a different {@code businessKeyPrefix} (lowercase hex, e.g. "0" to "f"). A run only
  * sees processes whose business key (a UUID built from hearing id and case id) starts with its prefix, and reports
  * {@code remaining} for that prefix only, so runs with non-overlapping prefixes never touch each other's tasks. A run
@@ -60,6 +60,7 @@ public class DeleteRemandAncillaryDocumentsTasksApi {
 
     static final int DEFAULT_BATCH_SIZE = 100;
     static final int MAX_BATCH_SIZE = 500;
+    static final int MAX_FAILURES_PER_CALL = 500;
 
     private static final String BATCH_SIZE = "batchSize";
     private static final String DRY_RUN = "dryRun";
@@ -71,10 +72,10 @@ public class DeleteRemandAncillaryDocumentsTasksApi {
     private TaskService taskService;
 
     @Inject
-    private RuntimeService runtimeService;
+    private RemandAncillaryDocumentsTaskDeleter taskDeleter;
 
-    @Inject
-    private HistoryService historyService;
+    // a field (not the constant) so unit tests can lower it
+    private int maxFailuresPerCall = MAX_FAILURES_PER_CALL;
 
     @Inject
     private UserService userService;
@@ -95,39 +96,66 @@ public class DeleteRemandAncillaryDocumentsTasksApi {
             throw new BadRequestException("businessKeyPrefix must be 1 to 8 lowercase hex characters");
         }
 
-        final List<Task> tasks = remandAncillaryDocumentsTasks(businessKeyPrefix).orderByTaskCreateTime().asc().listPage(0, batchSize);
-        final JsonArrayBuilder taskIds = createArrayBuilder();
-        tasks.forEach(task -> taskIds.add(task.getId()));
-
         if (dryRun) {
+            final List<Task> tasks = oldestFirst(remandAncillaryDocumentsTasks(businessKeyPrefix)).listPage(0, batchSize);
+            final JsonArrayBuilder taskIds = createArrayBuilder();
+            tasks.forEach(task -> taskIds.add(task.getId()));
             final long remaining = remandAncillaryDocumentsTasks(businessKeyPrefix).count();
             LOGGER.info("[DRY-RUN] {} remand ancillary documents tasks would be deleted in this batch, {} in total (businessKeyPrefix {})", tasks.size(), remaining, businessKeyPrefix);
-            return response(envelope, true, 0, taskIds, remaining, businessKeyPrefix);
+            return response(envelope, true, 0, taskIds, createArrayBuilder(), 0, remaining, businessKeyPrefix);
         }
 
         final String userName = userNameFor(userId);
-        tasks.forEach(task -> delete(task, userId, userName));
+        final JsonArrayBuilder deletedTaskIds = createArrayBuilder();
+        final JsonArrayBuilder failedTasks = createArrayBuilder();
+        int deleted = 0;
+        int failed = 0;
+
+        // Deleted tasks drop out of the query, failed ones stay where they were. Tasks are taken oldest first, so the
+        // failed ones of this call are always the first "failed" rows: skipping that many fills the batch with the
+        // tasks behind them. At most maxFailuresPerCall failures are tried per call, so a long run of broken tasks
+        // cannot keep the call going for ever.
+        while (deleted < batchSize && failed < maxFailuresPerCall) {
+            final List<Task> page = oldestFirst(remandAncillaryDocumentsTasks(businessKeyPrefix)).listPage(failed, batchSize - deleted);
+            if (page.isEmpty()) {
+                break;
+            }
+            for (final Task task : page) {
+                try {
+                    taskDeleter.delete(task, userId, userName);
+                    deletedTaskIds.add(task.getId());
+                    deleted++;
+                } catch (final RuntimeException e) {
+                    LOGGER.warn("Could not delete remand ancillary documents task '{}' of process instance '{}', skipping it", task.getId(), task.getProcessInstanceId(), e);
+                    failedTasks.add(createObjectBuilder()
+                            .add("taskId", task.getId())
+                            .add("processInstanceId", task.getProcessInstanceId())
+                            .add("error", describe(e)));
+                    failed++;
+                    if (failed >= maxFailuresPerCall) {
+                        break;
+                    }
+                }
+            }
+        }
 
         final long remaining = remandAncillaryDocumentsTasks(businessKeyPrefix).count();
-        LOGGER.info("Deleted {} remand ancillary documents tasks, {} remaining (businessKeyPrefix {})", tasks.size(), remaining, businessKeyPrefix);
-        return response(envelope, false, tasks.size(), taskIds, remaining, businessKeyPrefix);
+        LOGGER.info("Deleted {} remand ancillary documents tasks, {} failed, {} remaining (businessKeyPrefix {})", deleted, failed, remaining, businessKeyPrefix);
+        return response(envelope, false, deleted, deletedTaskIds, failedTasks, failed, remaining, businessKeyPrefix);
     }
 
-    private void delete(final Task task, final String userId, final String userName) {
-        final String taskId = task.getId();
-        final String processInstanceId = task.getProcessInstanceId();
+    private static TaskQuery oldestFirst(final TaskQuery query) {
+        // task id as a tie-breaker keeps the order stable between queries for tasks created in the same millisecond
+        return query.orderByTaskCreateTime().asc().orderByTaskId().asc();
+    }
 
-        // businessprocesses TasksCompletedListener (also bound to the task's "delete" event) requires the author, and
-        // records the task as DELETED (not completed) whenever a deletionReason is present
-        taskService.setVariableLocal(taskId, LAST_UPDATED_BY_ID, userId);
-        taskService.setVariableLocal(taskId, LAST_UPDATED_BY_NAME, userName);
-        taskService.setVariableLocal(taskId, DELETION_REASON, REMAND_ANCILLARY_DOCUMENTS_DELETION_REASON);
-
-        // custom listeners are NOT skipped so the task's delete listener updates the businessprocesses viewstore
-        runtimeService.deleteProcessInstance(processInstanceId, REMAND_ANCILLARY_DOCUMENTS_DELETION_REASON, false, true, false);
-        historyService.deleteHistoricProcessInstance(processInstanceId);
-
-        LOGGER.info("Deleted case-results process instance '{}' with its remand ancillary documents task '{}' and history", processInstanceId, taskId);
+    private static String describe(final RuntimeException e) {
+        Throwable root = e;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        final String message = root.getClass().getSimpleName() + ": " + root.getMessage();
+        return message.length() > 500 ? message.substring(0, 500) : message;
     }
 
     private TaskQuery remandAncillaryDocumentsTasks(final String businessKeyPrefix) {
@@ -143,11 +171,14 @@ public class DeleteRemandAncillaryDocumentsTasksApi {
     }
 
     private static JsonEnvelope response(final JsonEnvelope envelope, final boolean dryRun, final int processed,
-                                         final JsonArrayBuilder taskIds, final long remaining, final String businessKeyPrefix) {
+                                         final JsonArrayBuilder taskIds, final JsonArrayBuilder failedTasks, final int failed,
+                                         final long remaining, final String businessKeyPrefix) {
         final JsonObjectBuilder builder = createObjectBuilder()
                 .add(DRY_RUN, dryRun)
                 .add("processed", processed)
                 .add("taskIds", taskIds)
+                .add("failed", failed)
+                .add("failedTasks", failedTasks)
                 .add("remaining", remaining);
         if (businessKeyPrefix != null) {
             builder.add(BUSINESS_KEY_PREFIX, businessKeyPrefix);

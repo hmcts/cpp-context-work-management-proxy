@@ -18,6 +18,10 @@ public class RecordingTaskEndListener implements TaskListener {
 
     @Override
     public void notify(final DelegateTask delegateTask) {
+        // stands in for a broken task whose real listener throws (e.g. MandatoryTaskVariablesNotFoundException)
+        if (Boolean.TRUE.equals(delegateTask.getVariable("failOnDelete"))) {
+            throw new IllegalStateException("listener failed for task " + delegateTask.getId());
+        }
         final Map<String, Object> variables = new HashMap<>(delegateTask.getVariablesLocal());
         variables.put("taskId", delegateTask.getId());
         variables.put("eventName", delegateTask.getEventName());
